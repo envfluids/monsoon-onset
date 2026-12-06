@@ -377,6 +377,10 @@ module "storage" {
   # pipeline-state reads Batch job states for the ensemble fallback ladder.
   grant_pipeline_batch_job_viewer = true
 
+  # Replace or delete objects in the common bucket by hand (e.g. a bad input
+  # GRIB). Common bucket only; nothing project-wide.
+  common_bucket_object_admins = ["user:zfjohnson@uchicago.edu"]
+
   # Read-only share bucket for external collaborators (dev only).
   # Each reader sees only objects under <key>/ (ajaya/, dave/).
   # Reader service account keys are created outside Terraform.

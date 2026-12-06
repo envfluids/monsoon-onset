@@ -217,6 +217,17 @@ resource "google_storage_bucket_iam_member" "pipeline_common_bucket" {
   member = "serviceAccount:${google_service_account.pipeline.email}"
 }
 
+# Operators who can add, replace and delete objects in the common bucket, e.g.
+# to replace a bad input file by hand (20261201T00's 18z GRIB). Overwriting an
+# object needs storage.objects.delete, which create-only access lacks.
+resource "google_storage_bucket_iam_member" "common_bucket_object_admins" {
+  for_each = toset(var.common_bucket_object_admins)
+
+  bucket = google_storage_bucket.common.name
+  role   = "roles/storage.objectAdmin"
+  member = each.value
+}
+
 # Pipeline SA can read/write each region bucket (post-processed outputs, blend, sync)
 resource "google_storage_bucket_iam_member" "pipeline_region_buckets" {
   for_each = google_storage_bucket.region
