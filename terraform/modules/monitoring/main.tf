@@ -192,6 +192,48 @@ resource "google_monitoring_alert_policy" "ensemble_ladder_claim_unavailable" {
   }
 }
 
+# Alert: an ensemble input GRIB had two messages for the same parameter, level
+# and time (20261201T00: two snow-depth messages, and the job failed with
+# "Field sd has the wrong shape"). The Batch job's container logs one of these
+# tokens; Batch logs all container stderr at ERROR, so this matches the token.
+resource "google_monitoring_alert_policy" "ensemble_input_duplicates" {
+  count = var.enable_alerts ? 1 : 0
+
+  project      = var.project_id
+  display_name = "[${upper(var.environment)}] Monsoon Ensemble Input Duplicates"
+  combiner     = "OR"
+
+  conditions {
+    display_name = "Duplicate GRIB messages in the ensemble inputs"
+
+    condition_matched_log {
+      filter = <<-EOT
+        resource.type="batch.googleapis.com/Job"
+        (textPayload:"GRIB_DUPLICATES_RESOLVED" OR textPayload:"GRIB_DUPLICATES_CONFLICT")
+      EOT
+    }
+  }
+
+  notification_channels = [for ch in google_monitoring_notification_channel.email : ch.id]
+
+  alert_strategy {
+    notification_rate_limit {
+      period = "3600s" # Max 1 notification per hour
+    }
+    auto_close = "86400s"
+  }
+
+  documentation {
+    content   = "GRIB_DUPLICATES_RESOLVED: an ECMWF input file under ic/ecmwf/<date>/grib/ had duplicate messages for a parameter, level and time, either byte-identical or the same field packed at different precision. The job kept one (the most bits per value) and ran normally; the log line names the file, field and messages. The bucket file is unchanged, so check the downloader and the ECMWF source. GRIB_DUPLICATES_CONFLICT: the duplicates are different fields (different grid, product, missing points, or values beyond the packing error). The job stopped without running inference and will hit the Batch retry cap. Inspect the file (grib_ls -w shortName=<param>), replace it with a corrected copy (keep the original as <name>.orig), then rerun the date."
+    mime_type = "text/markdown"
+  }
+
+  user_labels = {
+    environment = var.environment
+    severity    = "warning"
+  }
+}
+
 locals {
   drywetcast_job_name          = "${var.name_prefix}-${var.environment}-drywetcast"
   drywetcast_fallback_job_name = "${var.name_prefix}-${var.environment}-drywetcast-fallback"

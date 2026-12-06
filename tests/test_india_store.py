@@ -544,6 +544,14 @@ def load_ens_wrapper():
     google_module.cloud = cloud_module
     install_api_core_exceptions_stub()
 
+    # The image runs `python -m src.main` from /app, so main.py imports its
+    # siblings as `src.<name>`; make `src` this image's folder.
+    for name in [n for n in sys.modules if n == "src" or n.startswith("src.")]:
+        sys.modules.pop(name)
+    image_root = str(REPO_ROOT / "docker/aifs-ens-v2")
+    if image_root not in sys.path:
+        sys.path.insert(0, image_root)
+
     module_name = "aifs_ens_wrapper_under_test"
     sys.modules.pop(module_name, None)
     spec = importlib.util.spec_from_file_location(
