@@ -18,6 +18,7 @@ from pathlib import Path
 import click
 from google.api_core.exceptions import PreconditionFailed
 from google.cloud import storage
+from src.grib_dedupe import GribDuplicateConflict, dedupe_file
 
 LOG_FORMAT = (
     "%(asctime)s - %(levelname)s - %(name)s - "
@@ -276,6 +277,7 @@ def _download_inputs(aifs_date: str, model: str, common_bucket: str) -> None:
             f"ic/ecmwf/{aifs_date}/grib/{filename}",
             IC_ECMWF_DIR / filename,
         )
+        _dedupe_grib(IC_ECMWF_DIR / filename)
 
     weight_name = _model_config(model)["weights"]
     download_gcs_file(
@@ -290,6 +292,22 @@ def _download_inputs(aifs_date: str, model: str, common_bucket: str) -> None:
             f"weights/aifs/EKR/mir_16_linear/{sparse}",
             AIFS_UTILS.parent / "EKR" / "mir_16_linear" / sparse,
         )
+
+
+def _dedupe_grib(path: Path) -> None:
+    """Drop duplicate messages that AIFS would stack into a wrong-shaped field.
+
+    A resolved duplicate is logged with GRIB_DUPLICATES_RESOLVED; duplicates
+    that are different fields stop the job with GRIB_DUPLICATES_CONFLICT. Both
+    raise the "Ensemble Input Duplicates" alert.
+    """
+    try:
+        dropped = dedupe_file(path)
+    except GribDuplicateConflict as exc:
+        logger.error("%s", exc)
+        raise click.ClickException(str(exc)) from exc
+    if dropped:
+        logger.warning("%s: dropped %d duplicate GRIB message(s)", path.name, dropped)
 
 
 def _model_config(model: str) -> dict:
