@@ -59,6 +59,12 @@ variable "grant_pipeline_batch_job_viewer" {
   default     = false
 }
 
+variable "common_bucket_object_admins" {
+  description = "IAM members (e.g. user:name@uchicago.edu) who can add, replace and delete objects in the common bucket only."
+  type        = list(string)
+  default     = []
+}
+
 variable "external_share_readers" {
   description = "External read-only collaborators for the share bucket. Key: short id used in the service account name (ext-<key>-reader) and as the reader's object prefix (<key>/); each reader can only read and list objects under its own prefix. Value: display name. An empty map creates no share bucket."
   type        = map(string)
