@@ -99,7 +99,7 @@ resource "google_monitoring_alert_policy" "delivery_late" {
   }
 
   documentation {
-    content   = "DELIVERY_LATE: today's India AIFS ensemble done marker was missing at the check time (often a GPU stockout; see the AIFS_ENS_v2 Batch job's status events). BATCH_RETRY_CAP: a Batch job failed its maximum attempts and will not be resubmitted for that date. Check Cloud Logging for the workflow message."
+    content   = "DELIVERY_LATE check=<name>: a scheduled delivery check found something missing; the message lists it after missing=. check=ensemble: today's India AIFS ensemble done marker (often a GPU stockout; see the AIFS_ENS_v2 Batch job's status events). check=gefs_products / ncmrwf_products: a DryWetCast config that isn't done (its state in brackets, e.g. failed or not started) or isn't synced to Drive yet; NCMRWF configs marked unavailable don't count as late. BATCH_RETRY_CAP: a Batch job failed its maximum attempts and will not be resubmitted for that date. Check Cloud Logging for the workflow message."
     mime_type = "text/markdown"
   }
 
