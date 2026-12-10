@@ -349,7 +349,7 @@ resource "google_cloud_run_v2_job" "pipeline_jobs" {
   name                = each.value.name
   project             = var.project_id
   location            = var.region
-  deletion_protection = var.environment != "dev"
+  deletion_protection = var.deletion_protection
 
   # Ensure secrets, versions, and IAM bindings exist before the job revision
   # tries to mount them — Cloud Run validates secret access at revision-create
@@ -499,7 +499,7 @@ resource "google_cloud_run_v2_service" "pipeline_state" {
   project             = var.project_id
   location            = var.region
   ingress             = "INGRESS_TRAFFIC_ALL"
-  deletion_protection = var.environment != "dev"
+  deletion_protection = var.deletion_protection
 
   template {
     service_account = var.service_account_email

@@ -41,6 +41,23 @@ variable "enable_versioning" {
   default     = false
 }
 
+variable "bucket_force_destroy" {
+  description = "Let a destroy delete the common and region buckets even when they still hold objects. Keep false: these buckets hold the operational data, and prevent_destroy blocks deleting them anyway."
+  type        = bool
+  default     = false
+}
+
+variable "soft_delete_retention_days" {
+  description = "Days a deleted or overwritten object in the common and region buckets stays restorable (GCS soft delete). 0 turns soft delete off; otherwise 7 to 90."
+  type        = number
+  default     = 7
+
+  validation {
+    condition     = var.soft_delete_retention_days == 0 || (var.soft_delete_retention_days >= 7 && var.soft_delete_retention_days <= 90)
+    error_message = "soft_delete_retention_days must be 0 or between 7 and 90."
+  }
+}
+
 variable "archive_after_days" {
   description = "Days after which to move full_field data to NEARLINE storage (null to disable)"
   type        = number
