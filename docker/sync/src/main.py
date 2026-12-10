@@ -3,8 +3,9 @@ Monsoon Sync — GCS Shim Wrapper
 
 Stages per-region forecast outputs from the region bucket into a local layout
 that the existing sync engine (sync/utils/) understands, then syncs to Google
-Drive and (optionally) git-pushes to the monsoon-operational repo. Updates the
-region's latest.txt marker on success.
+Drive and (optionally) git-pushes to the monsoon-operational repo. Moves the
+region's latest.txt marker forward on success (a backfill of an older date
+leaves it alone).
 
 The shim is region-agnostic: behavior is driven by SYNC_SPEC (a JSON-encoded
 copy of the region's `sync` block from terraform), so adding a region is a pure
@@ -50,6 +51,7 @@ the same Drive folders at once.
 import json
 import logging
 import os
+import re
 import sys
 import tempfile
 import time
@@ -89,6 +91,9 @@ SYNC_LOCK_WAIT_SECONDS = int(os.environ.get("SYNC_LOCK_WAIT_SECONDS", "120"))
 SYNC_LOCK_POLL_SECONDS = int(os.environ.get("SYNC_LOCK_POLL_SECONDS", "5"))
 SYNC_LOCK_STALE_SECONDS = int(os.environ.get("SYNC_LOCK_STALE_SECONDS", str(15 * 60)))
 PROBE_FILE_TEXT = b"monsoon sync probe; safe to delete\n"
+# The last date synced for the region, YYYYMMDDTHH.
+LATEST_PATH = "latest.txt"
+DATE_PATTERN = re.compile(r"\d{8}T\d{2}")
 
 
 def _client():
@@ -114,6 +119,29 @@ def download_gcs_prefix(bucket_name: str, gcs_prefix: str, local_dir: Path) -> i
 def write_gcs_text(bucket_name: str, gcs_path: str, content: str) -> None:
     _client().bucket(bucket_name).blob(gcs_path).upload_from_string(content)
     logger.info(f"Wrote to gs://{bucket_name}/{gcs_path}: {content!r}")
+
+
+def advance_latest(bucket_name: str, date: str) -> None:
+    """Point latest.txt at date unless it already names a later date.
+
+    Dates are YYYYMMDDTHH, so string order is time order. Anything else in
+    latest.txt is replaced.
+    """
+    blob = _client().bucket(bucket_name).blob(LATEST_PATH)
+    try:
+        current = blob.download_as_text().strip()
+    except NotFound:
+        current = ""
+    if DATE_PATTERN.fullmatch(current) and current >= date:
+        logger.info(
+            "Keeping gs://%s/%s at %s (synced %s)",
+            bucket_name,
+            LATEST_PATH,
+            current,
+            date,
+        )
+        return
+    write_gcs_text(bucket_name, LATEST_PATH, date)
 
 
 def read_gcs_json(bucket_name: str, gcs_path: str) -> dict:
@@ -242,7 +270,7 @@ def main(
     if claimed_sync_items:
         _mark_sync_items_done(region_bucket, region, date, claimed_sync_items)
 
-    write_gcs_text(region_bucket, "latest.txt", date)
+    advance_latest(region_bucket, date)
     if sync_fingerprint and not requested_sync_items:
         write_gcs_text(region_bucket, f"sync-state/{date}.json", sync_fingerprint)
     logger.info(f"Sync complete for region={region} date={date}")
