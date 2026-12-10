@@ -140,7 +140,7 @@ resource "google_workflows_workflow" "main_pipeline" {
   service_account         = google_service_account.workflow.email
   call_log_level          = var.call_log_level
   execution_history_level = var.execution_history_level
-  deletion_protection     = false
+  deletion_protection     = var.deletion_protection
 
   source_contents = templatefile("${path.module}/workflow.yaml.tpl", {
     project_id         = var.project_id
