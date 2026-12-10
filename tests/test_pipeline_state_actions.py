@@ -1179,5 +1179,143 @@ class EcmwfPublicationCheckTest(unittest.TestCase):
         )
 
 
+class DeliveryCheckTest(unittest.TestCase):
+    """GET /delivery: named checks over markers, DryWetCast configs and their sync."""
+
+    def setUp(self):
+        self.module = load_pipeline_state()
+        self.storage = FakeStorageClient()
+        self.module._storage_client = self.storage
+        self.module.GCS_COMMON_BUCKET = COMMON_BUCKET
+        self.module.REGION_BUCKETS = {"india": INDIA_BUCKET}
+        # As dev configures them (terraform/environments/dev/main.tf).
+        self.module.DELIVERY_CHECKS = {
+            "ensemble": {
+                "items": [{"marker": "intermediate/AIFS_ENS_v2_india_%DATE%_done"}]
+            },
+            "gefs_products": {
+                "items": [
+                    {"drywetcast": config, "region": "india", "synced": True}
+                    for config in ("gefs_reduced", "gefs_full")
+                ]
+            },
+            "ncmrwf_products": {
+                "items": [
+                    {"drywetcast": config, "region": "india", "synced": True}
+                    for config in ("ncmrwf_reduced", "ncmrwf_full")
+                ]
+            },
+        }
+
+    def config_done(self, config, synced=True):
+        self.storage.put(
+            COMMON_BUCKET,
+            self.module.drywetcast_config_marker_path("india", config, DATE),
+            "done",
+        )
+        if synced:
+            self.storage.put_json(
+                INDIA_BUCKET,
+                self.module.sync_item_marker_path(
+                    DATE, {"type": "drywetcast", "name": config}, "done"
+                ),
+                {},
+            )
+
+    def status(self, **states):
+        self.storage.put_json(
+            INDIA_BUCKET,
+            self.module.drywetcast_status_path(DATE),
+            {"configs": {c: {"state": s} for c, s in states.items()}},
+        )
+
+    def check(self, name):
+        return self.module.delivery_check(name, DATE)
+
+    def test_marker_check(self):
+        result = self.check("ensemble")
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["missing"], [f"intermediate/AIFS_ENS_v2_india_{DATE}_done"])
+        self.storage.put(COMMON_BUCKET, f"intermediate/AIFS_ENS_v2_india_{DATE}_done")
+        result = self.check("ensemble")
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["missing"], [])
+
+    def test_products_need_their_marker_and_their_sync(self):
+        self.status(gefs_full="failed")
+        self.config_done("gefs_reduced", synced=False)
+        result = self.check("gefs_products")
+        self.assertFalse(result["ok"])
+        self.assertEqual(
+            result["missing"],
+            [
+                "drywetcast/india/gefs_reduced (not synced)",
+                "drywetcast/india/gefs_full (failed)",
+            ],
+        )
+        self.config_done("gefs_reduced")
+        self.config_done("gefs_full")
+        result = self.check("gefs_products")
+        self.assertTrue(result["ok"])
+        self.assertEqual(
+            result["present"],
+            ["drywetcast/india/gefs_reduced", "drywetcast/india/gefs_full"],
+        )
+
+    def test_a_config_without_status_is_not_started(self):
+        result = self.check("gefs_products")
+        self.assertEqual(
+            result["missing"],
+            [
+                "drywetcast/india/gefs_reduced (not started)",
+                "drywetcast/india/gefs_full (not started)",
+            ],
+        )
+
+    def test_ncmrwf_unavailable_is_reported_but_not_late(self):
+        self.status(
+            ncmrwf_reduced="ncmrwf_unavailable", ncmrwf_full="ncmrwf_unavailable"
+        )
+        result = self.check("ncmrwf_products")
+        self.assertTrue(result["ok"])
+        self.assertEqual(
+            result["unavailable"],
+            ["drywetcast/india/ncmrwf_reduced", "drywetcast/india/ncmrwf_full"],
+        )
+        # Waiting for NCMRWF is not unavailable yet.
+        self.status(ncmrwf_reduced="waiting_ncmrwf", ncmrwf_full="ncmrwf_unavailable")
+        self.assertEqual(
+            self.check("ncmrwf_products")["missing"],
+            ["drywetcast/india/ncmrwf_reduced (waiting_ncmrwf)"],
+        )
+
+    def test_sync_is_optional_per_item(self):
+        self.module.DELIVERY_CHECKS = {
+            "products": {"items": [{"drywetcast": "gefs_full", "region": "india"}]}
+        }
+        self.config_done("gefs_full", synced=False)
+        self.assertTrue(self.module.delivery_check("products", DATE)["ok"])
+
+    def test_endpoint(self):
+        responses = []
+        handler = self.module.Handler.__new__(self.module.Handler)
+        handler.respond = lambda status, payload: responses.append((status, payload))
+        handler.respond_delivery({"check": ["ensemble"], "date": [DATE]})
+        self.assertEqual(responses[-1][0], 200)
+        self.assertEqual(responses[-1][1]["check"], "ensemble")
+        # The date defaults to today's 00z.
+        self.module.utc_now = lambda: datetime(2026, 6, 5, 8, 30, tzinfo=timezone.utc)
+        handler.respond_delivery({"check": ["ensemble"]})
+        self.assertEqual(responses[-1][1]["date"], "20260605T00")
+        for query in (
+            {"check": ["nope"]},
+            {"date": [DATE]},
+            {"check": ["ensemble"], "date": ["bad"]},
+        ):
+            with self.subTest(query=query):
+                handler.respond_delivery(query)
+                self.assertEqual(responses[-1][0], 400)
+
+
 if __name__ == "__main__":
     unittest.main()

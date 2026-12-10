@@ -157,6 +157,30 @@ variable "india_ensemble_deadline_utc" {
   }
 }
 
+variable "india_gefs_products_deadline_utc" {
+  description = "UTC time (HH:MM) by which today's GEFS DryWetCast products should be done and synced to Drive; a check at this time logs DELIVERY_LATE (alerted) for any that aren't."
+  type        = string
+  # The partner's target: 14:00 IST.
+  default = "08:30"
+
+  validation {
+    condition     = can(regex("^([01][0-9]|2[0-3]):[0-5][0-9]$", var.india_gefs_products_deadline_utc))
+    error_message = "india_gefs_products_deadline_utc must be HH:MM (UTC)."
+  }
+}
+
+variable "india_ncmrwf_products_deadline_utc" {
+  description = "UTC time (HH:MM) by which today's NCMRWF DryWetCast products should be done and synced, or marked unavailable; a check at this time logs DELIVERY_LATE (alerted) for any still pending."
+  type        = string
+  # After the 14:00 NCMRWF cutoff pass (drywetcast_ncmrwf_cutoff_utc) and its sync.
+  default = "14:30"
+
+  validation {
+    condition     = can(regex("^([01][0-9]|2[0-3]):[0-5][0-9]$", var.india_ncmrwf_products_deadline_utc))
+    error_message = "india_ncmrwf_products_deadline_utc must be HH:MM (UTC)."
+  }
+}
+
 variable "ensemble_fallback_region" {
   description = "Region for the ensemble ladder's fb1 step (a2-highgpu-2g). Each candidate has one A100 zone and a 16-GPU quota (Oct 14, 2026)."
   type        = string
@@ -219,6 +243,30 @@ variable "scheduler_paused" {
 locals {
   environment        = "dev"
   gencast_tpu_region = regex("^(.+)-[a-z]$", var.gencast_tpu_zone)[0]
+
+  # Delivery checks: a scheduler job per check (UTC time -> cron) runs the
+  # workflow's check_delivery, which asks pipeline-state's /delivery and logs
+  # DELIVERY_LATE for anything missing. items are what pipeline-state checks.
+  delivery_checks = {
+    ensemble = {
+      time  = var.india_ensemble_deadline_utc
+      items = [{ marker = "intermediate/AIFS_ENS_v2_india_%DATE%_done" }]
+    }
+    gefs_products = {
+      time = var.india_gefs_products_deadline_utc
+      items = [
+        for config in ["gefs_reduced", "gefs_full"] :
+        { drywetcast = config, region = "india", synced = var.drywetcast_drive_sync }
+      ]
+    }
+    ncmrwf_products = {
+      time = var.india_ncmrwf_products_deadline_utc
+      items = [
+        for config in ["ncmrwf_reduced", "ncmrwf_full"] :
+        { drywetcast = config, region = "india", synced = var.drywetcast_drive_sync }
+      ]
+    }
+  }
   disabled_model_ids = toset([for model in var.disabled_models : replace(model, "-", "_")])
   drive_api_secrets = {
     for name, value in {
@@ -469,6 +517,9 @@ module "compute" {
   drywetcast_ncmrwf_secret_id = "ncmrwf-api-key"
   pipeline_state_env = {
     DRYWETCAST_NCMRWF_CUTOFF_UTC = var.drywetcast_ncmrwf_cutoff_utc
+    DELIVERY_CHECKS = jsonencode({
+      for name, check in local.delivery_checks : name => { items = check.items }
+    })
     # What pipeline-state needs to find the ladder's jobs (not their specs).
     ENSEMBLE_LADDER = jsonencode({
       for model, ladder in local.ensemble_ladder : model => {
@@ -572,15 +623,19 @@ module "orchestration" {
     ncmrwf-half = "30 8-13 * * *"
   }
 
-  # Delivery deadline check for today's India ensemble marker, and a retry cap so a
-  # failing ensemble isn't resubmitted on every hourly pass.
-  delivery_check_schedule = format(
-    "%d %d * * *",
-    tonumber(split(":", var.india_ensemble_deadline_utc)[1]),
-    tonumber(split(":", var.india_ensemble_deadline_utc)[0]),
-  )
-  delivery_check_marker = "intermediate/AIFS_ENS_v2_india_%DATE%_done"
-  ensemble_ladder       = local.ensemble_ladder
+  # Delivery checks (ensemble 08:25, GEFS products 08:30, NCMRWF products
+  # 14:30 UTC by default), and a retry cap so a failing ensemble isn't
+  # resubmitted on every hourly pass.
+  delivery_checks = {
+    for name, check in local.delivery_checks : name => {
+      schedule = format(
+        "%d %d * * *",
+        tonumber(split(":", check.time)[1]),
+        tonumber(split(":", check.time)[0]),
+      )
+    }
+  }
+  ensemble_ladder = local.ensemble_ladder
   batch_model_max_attempts = {
     AIFS_ENS_v2 = var.ensemble_max_attempts
   }

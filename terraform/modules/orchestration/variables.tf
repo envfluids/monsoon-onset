@@ -78,10 +78,17 @@ variable "batch_model_max_attempts" {
   }
 }
 
-variable "delivery_check_schedule" {
-  description = "Cron (UTC) for the delivery deadline check, e.g. \"0 10 * * *\". Null creates no check."
-  type        = string
-  default     = null
+variable "delivery_checks" {
+  description = "Delivery checks by name, each with its cron schedule (UTC). Each gets a scheduler job that runs the workflow with action=check_delivery; what a check looks for is pipeline-state's DELIVERY_CHECKS. {} creates none."
+  type = map(object({
+    schedule = string
+  }))
+  default = {}
+
+  validation {
+    condition     = alltrue([for name in keys(var.delivery_checks) : can(regex("^[a-z][a-z0-9_]*$", name))])
+    error_message = "delivery_checks names must start with a lowercase letter and use only lowercase letters, digits or underscores."
+  }
 }
 
 variable "ensemble_ladder" {
@@ -127,12 +134,6 @@ variable "ensemble_ladder_schedule" {
   description = "Cron (UTC) for the fallback-ladder check (action=check_ensemble); only created when ensemble_ladder is set."
   type        = string
   default     = "*/2 7-9 * * *"
-}
-
-variable "delivery_check_marker" {
-  description = "Common-bucket object the delivery check expects; %DATE% becomes today's YYYYMMDDT00."
-  type        = string
-  default     = "intermediate/AIFS_ENS_v2_india_%DATE%_done"
 }
 
 variable "pipeline_schedule" {

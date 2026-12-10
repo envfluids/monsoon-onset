@@ -697,37 +697,73 @@ class DeliveryAlertAndRetryCapContractTest(unittest.TestCase):
         )[0]
 
     def test_delivery_check_branch_is_guarded_and_logs_warning(self):
-        block = self.workflow.split('%{ if delivery_check_marker != "" ~}', 2)
+        block = self.workflow.split("%{ if length(delivery_checks) > 0 ~}", 2)
         self.assertEqual(len(block), 3)  # dispatch switch + branch, both guarded
         self.assertIn('condition: $${action == "check_delivery"}', block[1])
         branch = block[2].split("%{ endif ~}", 1)[0]
         for expected in (
             "time.format(sys.now())",
-            '"%DATE%", delivery_date',
-            "call: googleapis.storage.v1.objects.get",
-            "object: $${text.url_encode(delivery_marker)}",
-            "== 404}\n                    next: log_delivery_late",
+            '- delivery_check: $${default(map.get(args, "check"), "")}',
+            "- delivery_date: $${requested_date}",
+            "call: http.get",
+            'url: $${pipeline_state_url + "/delivery"}',
+            "check: $${delivery_check}",
+            "date: $${delivery_date}",
+            "type: OIDC",
+            "condition: $${delivery.ok}\n            next: log_delivery_on_time",
             "severity: WARNING",
-            "text: '$${\"DELIVERY_LATE gs://",
+            'text: $${"DELIVERY_LATE " + delivery_summary',
+            "json.encode_to_string(delivery.missing)",
+            'text: $${"DELIVERY_OK " + delivery_summary}',
         ):
             with self.subTest(expected=expected):
                 self.assertIn(expected, branch)
         self.assertIn(
-            'delivery_check_marker    = var.delivery_check_schedule == null ? "" : var.delivery_check_marker',
-            self.orch_main,
+            "delivery_checks          = keys(var.delivery_checks)", self.orch_main
         )
 
-    def test_delivery_check_scheduler_job_is_optional(self):
-        job = self.orch_main.split(
-            'resource "google_cloud_scheduler_job" "delivery_check" {', 1
-        )[1]
-        self.assertIn("count = var.delivery_check_schedule == null ? 0 : 1", job)
-        self.assertIn('argument = jsonencode({ action = "check_delivery" })', job)
+    def test_delivery_check_scheduler_job_per_check(self):
+        job = hcl_block(
+            self.orch_main, 'resource "google_cloud_scheduler_job" "delivery_check" {'
+        )
+        self.assertIn("for_each = var.delivery_checks", job)
+        self.assertIn(
+            'argument = jsonencode({ action = "check_delivery", check = each.key })',
+            job,
+        )
+        self.assertIn("schedule    = each.value.schedule", job)
         self.assertIn("paused      = var.scheduler_paused", job)
         self.assertIn('time_zone   = "UTC"', job)
+        checks = hcl_block(self.orch_vars, 'variable "delivery_checks" {')
+        self.assertIn("default = {}", checks)
+        self.assertNotIn("delivery_check_marker", self.orch_vars + self.orch_main)
+
+    def test_dev_delivery_checks(self):
+        checks = hcl_block(self.dev, "  delivery_checks = {\n    ensemble = {")
+        for expected in (
+            "time  = var.india_ensemble_deadline_utc",
+            'items = [{ marker = "intermediate/AIFS_ENS_v2_india_%DATE%_done" }]',
+            "time = var.india_gefs_products_deadline_utc",
+            'for config in ["gefs_reduced", "gefs_full"]',
+            "time = var.india_ncmrwf_products_deadline_utc",
+            'for config in ["ncmrwf_reduced", "ncmrwf_full"]',
+            '{ drywetcast = config, region = "india", synced = var.drywetcast_drive_sync }',
+        ):
+            with self.subTest(expected=expected):
+                self.assertIn(expected, checks)
+        for name, default in (
+            ("india_gefs_products_deadline_utc", "08:30"),
+            ("india_ncmrwf_products_deadline_utc", "14:30"),
+        ):
+            with self.subTest(name=name):
+                block = hcl_block(self.dev, f'variable "{name}" {{')
+                self.assertRegex(block, rf'default\s+= "{default}"')
+        # pipeline-state gets the items, orchestration the schedules.
         self.assertIn(
-            'default     = "intermediate/AIFS_ENS_v2_india_%DATE%_done"', self.orch_vars
+            "for name, check in local.delivery_checks : name => { items = check.items }",
+            self.dev,
         )
+        self.assertIn('tonumber(split(":", check.time)[1])', self.dev)
 
     def test_delivery_alert_matches_both_signals_and_is_rate_limited(self):
         policy = self.monitoring.split(
@@ -784,9 +820,6 @@ class DeliveryAlertAndRetryCapContractTest(unittest.TestCase):
             1
         ].split("\n}\n", 1)[0]
         self.assertRegex(deadline, r'default\s+= "08:25"')
-        self.assertIn(
-            'tonumber(split(":", var.india_ensemble_deadline_utc)[1])', self.dev
-        )
         self.assertRegex(self.dev, r"enable_delivery_alert\s+= true")
         self.assertIn(
             "default     = 3",
@@ -1376,7 +1409,7 @@ class EnsembleLadderContractTest(unittest.TestCase):
         self.assertIn("force         = var.ensemble_ladder_force", ladder)
         force = hcl_block(self.dev, 'variable "ensemble_ladder_force" {')
         self.assertIn('default     = ""', force)
-        self.assertIn("ensemble_ladder       = local.ensemble_ladder", self.dev)
+        self.assertRegex(self.dev, r"ensemble_ladder\s+= local\.ensemble_ladder")
         self.assertIn("ENSEMBLE_LADDER = jsonencode({", self.dev)
 
     def test_ladder_variable_defaults_off_and_is_validated(self):

@@ -29,7 +29,7 @@ main:
               date: ""
               missing: []
 
-%{ if delivery_check_marker != "" ~}
+%{ if length(delivery_checks) > 0 ~}
     - maybe_check_delivery:
         switch:
           - condition: $${action == "check_delivery"}
@@ -209,48 +209,63 @@ main:
         return:
           status: "checked"
           state: $${state}
-%{ if delivery_check_marker != "" ~}
+%{ if length(delivery_checks) > 0 ~}
 
     # -------------------------------------------------------------------------
-    # Delivery deadline check (scheduled separately with action=check_delivery):
-    # logs DELIVERY_LATE at WARNING when today's marker is missing, which the
-    # delivery alert policy matches. Doesn't probe or submit anything.
+    # Delivery checks (one scheduler job per check, action=check_delivery and
+    # check=<name>; today's date unless args.date is given). pipeline-state's
+    # /delivery says what the check finds; anything missing is logged as
+    # DELIVERY_LATE at WARNING, which the delivery alert policy matches.
+    # Doesn't probe or submit anything.
     # -------------------------------------------------------------------------
     - check_delivery_init:
         assign:
           - delivery_now: $${time.format(sys.now())}
           - delivery_date: $${text.replace_all(text.substring(delivery_now, 0, 10), "-", "") + "T00"}
-          - delivery_marker: $${text.replace_all("${delivery_check_marker}", "%DATE%", delivery_date)}
-    - check_delivery_marker:
-        try:
-          call: googleapis.storage.v1.objects.get
-          args:
-            bucket: $${common_bucket}
-            object: $${text.url_encode(delivery_marker)}
-        except:
-          as: e
-          steps:
-            - classify_delivery_error:
-                switch:
-                  - condition: $${default(map.get(e, "code"), 0) == 404}
-                    next: log_delivery_late
-                  - condition: true
-                    raise: $${e}
+          - delivery_check: $${default(map.get(args, "check"), "")}
+    - maybe_requested_delivery_date:
+        switch:
+          - condition: $${requested_date != ""}
+            steps:
+              - use_requested_delivery_date:
+                  assign:
+                    - delivery_date: $${requested_date}
+    - fetch_delivery:
+        call: http.get
+        args:
+          url: $${pipeline_state_url + "/delivery"}
+          query:
+            check: $${delivery_check}
+            date: $${delivery_date}
+          auth:
+            type: OIDC
+          timeout: 120
+        result: delivery_response
+    - read_delivery:
+        assign:
+          - delivery: $${delivery_response.body}
+          - delivery_summary: $${"check=" + delivery_check + " date=" + delivery_date + " unavailable=" + json.encode_to_string(delivery.unavailable) + " at " + delivery_now}
+    - classify_delivery:
+        switch:
+          - condition: $${delivery.ok}
+            next: log_delivery_on_time
+          - condition: true
+            next: log_delivery_late
     - log_delivery_on_time:
         call: sys.log
         args:
           severity: INFO
-          text: '$${"DELIVERY_OK gs://" + common_bucket + "/" + delivery_marker + " present at " + delivery_now}'
+          text: $${"DELIVERY_OK " + delivery_summary}
         next: return_delivery_checked
     - log_delivery_late:
         call: sys.log
         args:
           severity: WARNING
-          text: '$${"DELIVERY_LATE gs://" + common_bucket + "/" + delivery_marker + " missing at " + delivery_now}'
+          text: $${"DELIVERY_LATE " + delivery_summary + " missing=" + json.encode_to_string(delivery.missing)}
     - return_delivery_checked:
         return:
           status: "delivery_checked"
-          marker: $${delivery_marker}
+          delivery: $${delivery}
 %{ endif ~}
 %{ if length(ensemble_ladder) > 0 ~}
 
