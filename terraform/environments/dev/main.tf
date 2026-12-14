@@ -8,6 +8,20 @@ terraform {
     # Configure via: terraform init -backend-config="bucket=<your-tf-state-bucket>"
     prefix = "monsoon/dev"
   }
+
+  # Exact pin: the version CI plans and applies have used (8.12.0 since at least Dec 9).
+  # To bump: change both versions here, run `tofu providers lock -platform=linux_amd64
+  # -platform=darwin_arm64` in this directory, and commit .terraform.lock.hcl.
+  required_providers {
+    google = {
+      source  = "hashicorp/google"
+      version = "8.12.0"
+    }
+    google-beta = {
+      source  = "hashicorp/google-beta"
+      version = "8.12.0"
+    }
+  }
 }
 
 # Reconciles the ecmwf-api-url secret version that exists in GCP but was
