@@ -46,17 +46,34 @@ main:
     - maybe_advance_from_event:
         switch:
           - condition: $${event_type != "" and text.match_regex(event_object_name, "^intermediate/.*_done$")}
-            next: advance_probe_state
+            next: advance_date_from_marker
           - condition: $${event_type != ""}
             next: return_ignored_event
           - condition: true
             next: probe_state_initial
 
+    # A done marker for an earlier date (a backfill) advances that date; with
+    # no date pipeline-state would look only at the latest one, so DryWetCast
+    # and sync for the backfilled date would never start. Today's markers and
+    # markers without a date (latest_*) keep date "" as before.
+    - advance_date_from_marker:
+        assign:
+          - marker_dates: $${text.find_all_regex(event_object_name, "[0-9]{8}T[0-9]{2}")}
+          - advance_today: $${text.replace_all(text.substring(time.format(sys.now()), 0, 10), "-", "") + "T00"}
+          - advance_date: ""
+    - maybe_backfill_date:
+        switch:
+          - condition: $${len(marker_dates) > 0 and marker_dates[0].match != advance_today}
+            steps:
+              - use_marker_date:
+                  assign:
+                    - advance_date: $${marker_dates[0].match}
+
     - advance_probe_state:
         call: pipeline_state
         args:
           base_url: $${pipeline_state_url}
-          date: ""
+          date: $${advance_date}
         result: advance_state
 
     - advance_submit_ready_work:
@@ -72,6 +89,7 @@ main:
         return:
           status: "advanced"
           marker: $${event_object_name}
+          date: $${advance_date}
           state: $${advance_state}
 
     - return_ignored_event:
