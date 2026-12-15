@@ -8,6 +8,20 @@ terraform {
     # Configure via: terraform init -backend-config="bucket=<your-tf-state-bucket>"
     prefix = "monsoon/dev"
   }
+
+  # Exact pin: the version CI plans and applies have used (8.12.0 since at least Dec 9).
+  # To bump: change both versions here, run `tofu providers lock -platform=linux_amd64
+  # -platform=darwin_arm64` in this directory, and commit .terraform.lock.hcl.
+  required_providers {
+    google = {
+      source  = "hashicorp/google"
+      version = "8.12.0"
+    }
+    google-beta = {
+      source  = "hashicorp/google-beta"
+      version = "8.12.0"
+    }
+  }
 }
 
 # Reconciles the ecmwf-api-url secret version that exists in GCP but was
@@ -374,6 +388,12 @@ module "storage" {
   enable_versioning  = false
   archive_after_days = null
 
+  # Dev runs the operational India pilot, so its buckets get the same
+  # protection as prod: no force_destroy, and deleted or overwritten objects
+  # are restorable for 7 days (soft delete covers what versioning would).
+  bucket_force_destroy       = false
+  soft_delete_retention_days = 7
+
   # pipeline-state reads Batch job states for the ensemble fallback ladder.
   grant_pipeline_batch_job_viewer = true
 
@@ -404,6 +424,9 @@ module "compute" {
   project_id  = var.project_id
   region      = var.region
   environment = local.environment
+
+  # The daily India run depends on these; a plan can't delete them.
+  deletion_protection = true
 
   vpc_id         = module.networking.vpc_id
   vpc_subnetwork = module.networking.subnetwork_id
@@ -543,6 +566,9 @@ module "orchestration" {
   project_id  = var.project_id
   region      = var.region
   environment = local.environment
+
+  # The daily India run depends on these; a plan can't delete them.
+  deletion_protection = true
 
   regions           = local.regions
   full_field_models = setsubtract(toset(["AIFS_single_v2", "AIFS_ENS_v2", "neuralgcm"]), local.disabled_model_ids)
