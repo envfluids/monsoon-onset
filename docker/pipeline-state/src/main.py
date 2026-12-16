@@ -9,6 +9,9 @@ a forecast date (or latest 00z if not supplied):
   GET /state?lookback_days=7                     widen the discovery window
   GET /ensemble_ladder?model=AIFS_ENS_v2&date=20260513T00
                                                  next fallback-ladder action
+  GET /delivery?check=gefs_products&date=20260513T00
+                                                 a named delivery check (date
+                                                 defaults to today's 00z)
   GET /healthz                                   liveness probe
 
 Response shape (sketch — actual contents depend on the configured regions):
@@ -137,6 +140,11 @@ GCS_COMMON_BUCKET = os.environ.get("GCS_COMMON_BUCKET", "")
 REGION_BUCKETS = json.loads(os.environ.get("GCS_REGION_BUCKETS", "{}"))
 REGIONS = json.loads(os.environ.get("REGIONS", "{}"))
 REGION_MODELS = json.loads(os.environ.get("REGION_MODELS", "{}"))
+# Named delivery checks for GET /delivery (Terraform: delivery_checks in the
+# environment). {"<check>": {"items": [...]}}; an item is either
+#   {"marker": "<common-bucket path with %DATE%>"}
+#   {"drywetcast": "<config>", "region": "<region>", "synced": true|false}
+DELIVERY_CHECKS = json.loads(os.environ.get("DELIVERY_CHECKS", "{}") or "{}")
 
 # Which IC source each model consumes
 MODEL_IC_SOURCE = {
@@ -1698,6 +1706,71 @@ def parse_lookback(query: dict[str, list[str]]) -> int:
     return max(1, min(parsed, 30))
 
 
+# ---------------------------------------------------------------------------
+# Delivery checks
+# ---------------------------------------------------------------------------
+
+def delivery_check(name: str, date: str) -> dict:
+    """What a named delivery check finds for date.
+
+    A marker item is delivered when the common-bucket object exists. A
+    DryWetCast item is delivered when the config's done marker exists and,
+    with "synced", its Drive sync finished; a config NCMRWF never published
+    (status ncmrwf_unavailable) is reported as unavailable, not missing.
+    ok is True when nothing is missing.
+    """
+    if name not in DELIVERY_CHECKS:
+        raise ValueError(
+            f"unknown delivery check {name!r}; known: {sorted(DELIVERY_CHECKS)}"
+        )
+    present, missing, unavailable = [], [], []
+    statuses: dict[str, dict] = {}
+    for item in DELIVERY_CHECKS[name].get("items", []):
+        if "marker" in item:
+            path = item["marker"].replace("%DATE%", date)
+            if gcs_object_exists(GCS_COMMON_BUCKET, path):
+                present.append(path)
+            else:
+                missing.append(path)
+            continue
+        if "drywetcast" not in item:
+            raise ValueError(f"delivery check {name!r}: unknown item {item!r}")
+        config, region = item["drywetcast"], item["region"]
+        bucket = REGION_BUCKETS[region]
+        label = f"drywetcast/{region}/{config}"
+        if gcs_object_exists(
+            GCS_COMMON_BUCKET, drywetcast_config_marker_path(region, config, date)
+        ):
+            synced = not item.get("synced") or gcs_object_exists(
+                bucket,
+                sync_item_marker_path(
+                    date, {"type": "drywetcast", "name": config}, "done"
+                ),
+            )
+            if synced:
+                present.append(label)
+            else:
+                missing.append(f"{label} (not synced)")
+            continue
+        if region not in statuses:
+            statuses[region] = read_gcs_json(bucket, drywetcast_status_path(date)).get(
+                "configs", {}
+            )
+        state = statuses[region].get(config, {}).get("state", "")
+        if state == "ncmrwf_unavailable":
+            unavailable.append(label)
+        else:
+            missing.append(f"{label} ({state or 'not started'})")
+    return {
+        "check": name,
+        "date": date,
+        "ok": not missing,
+        "missing": missing,
+        "unavailable": unavailable,
+        "present": present,
+    }
+
+
 def parse_date(query: dict[str, list[str]]) -> str:
     raw = query.get("date", [""])[0].strip()
     if not raw:
@@ -1721,6 +1794,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if parsed.path == "/ensemble_ladder":
             self.respond_ladder(parse_qs(parsed.query))
+            return
+        if parsed.path == "/delivery":
+            self.respond_delivery(parse_qs(parsed.query))
             return
         if parsed.path != "/state":
             self.respond(404, {"error": "not_found"})
@@ -1758,6 +1834,23 @@ class Handler(BaseHTTPRequestHandler):
             return
         logger.info("ensemble_ladder %s", json.dumps(decision, sort_keys=True))
         self.respond(200, decision)
+
+    def respond_delivery(self, query: dict[str, list[str]]) -> None:
+        try:
+            name = query.get("check", [""])[0]
+            date = parse_date(query) or utc_now().strftime("%Y%m%dT00")
+            if not name:
+                raise ValueError("check is required")
+            result = delivery_check(name, date)
+        except ValueError as exc:
+            self.respond(400, {"error": "bad_request", "detail": str(exc)})
+            return
+        except Exception as exc:
+            logger.exception("delivery_check_failed")
+            self.respond(500, {"error": "internal_error", "detail": str(exc)})
+            return
+        logger.info("delivery_check %s", json.dumps(result, sort_keys=True))
+        self.respond(200, result)
 
     def log_message(self, fmt: str, *args: object) -> None:
         logger.info("%s - %s", self.address_string(), fmt % args)

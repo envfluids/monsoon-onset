@@ -162,7 +162,7 @@ resource "google_workflows_workflow" "main_pipeline" {
     batch_model_env     = var.batch_model_env
 
     batch_model_max_attempts = var.batch_model_max_attempts
-    delivery_check_marker    = var.delivery_check_schedule == null ? "" : var.delivery_check_marker
+    delivery_checks          = keys(var.delivery_checks)
     ensemble_ladder = {
       for model, ladder in var.ensemble_ladder : model => ladder
       if contains(local.batch_models_in_use, model)
@@ -277,17 +277,17 @@ resource "google_cloud_scheduler_job" "pipeline_trigger_extra" {
 }
 
 # -----------------------------------------------------------------------------
-# Cloud Scheduler — delivery deadline check (optional)
+# Cloud Scheduler — delivery checks (one job per check; none by default)
 # -----------------------------------------------------------------------------
 
 resource "google_cloud_scheduler_job" "delivery_check" {
-  count = var.delivery_check_schedule == null ? 0 : 1
+  for_each = var.delivery_checks
 
-  name        = "${var.name_prefix}-${var.environment}-delivery-check"
+  name        = "${var.name_prefix}-${var.environment}-delivery-${replace(each.key, "_", "-")}"
   project     = var.project_id
   region      = var.region
-  description = "Logs DELIVERY_LATE if today's delivery marker is missing"
-  schedule    = var.delivery_check_schedule
+  description = "Logs DELIVERY_LATE if the ${each.key} delivery check finds anything missing"
+  schedule    = each.value.schedule
   time_zone   = "UTC"
   paused      = var.scheduler_paused
 
@@ -296,7 +296,7 @@ resource "google_cloud_scheduler_job" "delivery_check" {
     http_method = "POST"
 
     body = base64encode(jsonencode({
-      argument = jsonencode({ action = "check_delivery" })
+      argument = jsonencode({ action = "check_delivery", check = each.key })
     }))
 
     oauth_token {
