@@ -28,7 +28,6 @@ model_diagnostics/data
 
 .terraform
 .gcloudignore
-.terraform.lock.hcl
 *.tfvars
 *.tfvars.json
 

@@ -383,6 +383,31 @@ class DriveSyncRunTest(unittest.TestCase):
         self.assertFalse(self.gcs.has(INDIA, self.module._date_lock_path(DAY, "drywetcast")))
         self.assertTrue(any("git_push" in line and "no-op" in line for line in self.records))
 
+    def test_latest_only_moves_forward(self):
+        def latest():
+            return self.gcs.objects[(INDIA, "latest.txt")][0].decode()
+
+        def sync_again(execution):
+            # Forget the earlier run's sync-item records so the item syncs again.
+            for key in [k for k in self.gcs.objects if k[1].startswith("sync-items/")]:
+                del self.gcs.objects[key]
+            return self.invoke(execution=execution)
+
+        # No latest.txt yet: the synced date becomes latest.
+        self.assertEqual(self.invoke().exit_code, 0)
+        self.assertEqual(latest(), DAY)
+        # A backfill of an earlier date leaves a later latest.txt alone.
+        self.gcs.put(INDIA, "latest.txt", "20261020T00")
+        self.assertEqual(sync_again("e2").exit_code, 0)
+        self.assertEqual(latest(), "20261020T00")
+        self.assertTrue(any("Keeping gs://" in line for line in self.records))
+        # An earlier or unreadable latest.txt is moved to the synced date.
+        for previous in ("20261001T00", "garbage"):
+            with self.subTest(previous=previous):
+                self.gcs.put(INDIA, "latest.txt", previous)
+                self.assertEqual(sync_again(f"e-{previous}").exit_code, 0)
+                self.assertEqual(latest(), DAY)
+
     def test_failure_releases_the_claim_and_counts_executions(self):
         self.engine_error = RuntimeError("Drive HTTP 403")
         result = self.invoke(execution="e1")

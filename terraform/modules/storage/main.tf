@@ -21,12 +21,23 @@ resource "google_storage_bucket" "common" {
   project  = var.project_id
   location = var.region
 
-  force_destroy = var.environment == "dev"
+  force_destroy = var.bucket_force_destroy
 
   uniform_bucket_level_access = true
 
   versioning {
     enabled = var.enable_versioning
+  }
+
+  # Deleted and overwritten objects stay restorable for this long.
+  soft_delete_policy {
+    retention_duration_seconds = var.soft_delete_retention_days * 86400
+  }
+
+  # Holds the operational weights, ICs and full-field outputs: a plan that
+  # would delete or replace this bucket fails instead.
+  lifecycle {
+    prevent_destroy = true
   }
 
   # Archive full-field raw forecasts to NEARLINE after archive_after_days
@@ -84,12 +95,21 @@ resource "google_storage_bucket" "region" {
   project  = var.project_id
   location = var.region
 
-  force_destroy = var.environment == "dev"
+  force_destroy = var.bucket_force_destroy
 
   uniform_bucket_level_access = true
 
   versioning {
     enabled = var.enable_versioning
+  }
+
+  soft_delete_policy {
+    retention_duration_seconds = var.soft_delete_retention_days * 86400
+  }
+
+  # Holds the delivered regional outputs (DryWetCast, the India store).
+  lifecycle {
+    prevent_destroy = true
   }
 
   dynamic "lifecycle_rule" {

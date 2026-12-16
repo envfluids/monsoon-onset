@@ -17,6 +17,12 @@ variable "environment" {
   type        = string
 }
 
+variable "deletion_protection" {
+  description = "Refuse to delete the Cloud Run jobs and the pipeline-state service. Set false in its own apply before removing one on purpose."
+  type        = bool
+  default     = true
+}
+
 variable "name_prefix" {
   description = "Prefix for resource names"
   type        = string

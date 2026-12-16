@@ -36,7 +36,7 @@ class WorkflowTemplateContractTest(unittest.TestCase):
             "- action: $${default(map.get(args, \"action\"), \"run\")}",
             "- event_object_name: $${default(map.get(event_payload, \"name\"), \"\")}",
             "condition: $${event_type != \"\" and text.match_regex(event_object_name, \"^intermediate/.*_done$\")}",
-            "next: advance_probe_state",
+            "next: advance_date_from_marker",
             "condition: $${event_type != \"\"}",
             "next: return_ignored_event",
             "next: probe_state_initial",
@@ -46,6 +46,47 @@ class WorkflowTemplateContractTest(unittest.TestCase):
         self.assertIn("status: \"advanced\"", self.workflow)
         self.assertIn("status: \"ignored_event\"", self.workflow)
         self.assertIn("status: \"checked\"", self.workflow)
+
+    def test_event_runs_advance_the_markers_date_when_it_is_a_backfill(self):
+        main_steps = list(steps_of(stub_render(self.workflow)["main"]["steps"]))
+        steps = dict(main_steps)
+        names = [name for name, _ in main_steps]
+        self.assertEqual(
+            names[names.index("advance_date_from_marker") :][:3],
+            ["advance_date_from_marker", "maybe_backfill_date", "advance_probe_state"],
+        )
+        assigns = {
+            key: value
+            for item in steps["advance_date_from_marker"]["assign"]
+            for key, value in item.items()
+        }
+        self.assertEqual(assigns["advance_date"], "")
+        self.assertIn("time.format(sys.now())", assigns["advance_today"])
+        (condition,) = steps["maybe_backfill_date"]["switch"]
+        self.assertEqual(
+            condition["condition"],
+            "${len(marker_dates) > 0 and marker_dates[0].match != advance_today}",
+        )
+        ((_, use),) = condition["steps"][0].items()
+        self.assertEqual(use["assign"], [{"advance_date": "${marker_dates[0].match}"}])
+        self.assertEqual(
+            steps["advance_probe_state"]["args"]["date"], "${advance_date}"
+        )
+        self.assertEqual(steps["return_advanced"]["return"]["date"], "${advance_date}")
+
+        # The same regex on the marker names the pipeline writes.
+        pattern = re.search(
+            r'find_all_regex\(event_object_name, "([^"]+)"\)', assigns["marker_dates"]
+        ).group(1)
+        for marker, date in (
+            ("intermediate/AIFS_ENS_v2_india_20261201T00_done", "20261201T00"),
+            ("intermediate/drywetcast_india_gefs_full_20261201T00_done", "20261201T00"),
+            ("intermediate/blend_india_mean_20261201T00_done", "20261201T00"),
+            ("intermediate/latest_ecmwf_done", None),
+        ):
+            with self.subTest(marker=marker):
+                found = re.findall(pattern, marker)
+                self.assertEqual(found[0] if found else None, date)
 
     def test_downloader_branches_are_independent_and_failure_tolerant(self):
         for source in ("ecmwf", "ncep"):
